@@ -221,4 +221,16 @@ game.slot_previews = [game.read_save(i + 1) for i in range(3)]
 for _ in range(10):
     u(); d()
 print("slots screen OK")
+
+# hold X to erase a save slot and start fresh
+game.slot_sel = game.slot - 1
+assert game.slot_previews[game.slot_sel], "expected a save to erase!"
+real_btn = pyxel.btn
+pyxel.btn = lambda k: k == pyxel.KEY_X
+for _ in range(50):
+    u(); d()
+pyxel.btn = real_btn
+assert game.slot_previews[game.slot_sel] is None, "slot did not erase!"
+assert game.read_save(game.slot) is None, "save file is still there!"
+print("erase slot OK")
 print("SMOKE TEST: ALL GOOD!")

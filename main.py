@@ -381,6 +381,7 @@ class Game:
         self.slot = 1
         self.slot_sel = 0
         self.slot_previews = [None, None, None]
+        self.erase_t = 0                 # how long X is held to erase a game
         self.state = "title"
         self.reset()
         pyxel.run(self.update, self.draw)
@@ -501,9 +502,25 @@ class Game:
         elif self.state == "slots":
             if btnp_up():
                 self.slot_sel = (self.slot_sel - 1) % 3
+                self.erase_t = 0
             if pyxel.btnp(pyxel.KEY_DOWN) or \
                     pyxel.btnp(pyxel.GAMEPAD1_BUTTON_DPAD_DOWN):
                 self.slot_sel = (self.slot_sel + 1) % 3
+                self.erase_t = 0
+            # hold X to erase a game and start fresh
+            if (pyxel.btn(pyxel.KEY_X) or pyxel.btn(pyxel.GAMEPAD1_BUTTON_B)) \
+                    and self.slot_previews[self.slot_sel]:
+                self.erase_t += 1
+                if self.erase_t >= 45:
+                    try:
+                        os.remove(self.save_file(self.slot_sel + 1))
+                    except OSError:
+                        pass
+                    self.slot_previews[self.slot_sel] = None
+                    self.erase_t = 0
+                    pyxel.play(3, 5)
+            else:
+                self.erase_t = 0
             if btnp_start():
                 self.start_slot(self.slot_sel + 1)
         elif self.state == "map":
@@ -1794,6 +1811,10 @@ class Game:
                         self.draw_flame(142 + fi * 10, by + 19, FLAME_COLORS[name])
             else:
                 pyxel.text(48, by + 15, "NEW GAME", 5)
+            if sel and data and self.erase_t > 0:
+                pyxel.rect(41, by + 25, int(158 * self.erase_t / 45), 2, 8)
+        if self.slot_previews[self.slot_sel]:
+            pyxel.text(80, 138, "HOLD X TO ERASE THIS GAME", 5)
         if (pyxel.frame_count // 15) % 2:
             pyxel.text(72, 148, "SPACE = HOP IN THIS ONE!", 7)
 
