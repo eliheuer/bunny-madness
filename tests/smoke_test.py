@@ -73,6 +73,33 @@ for _ in range(10):
     u(); d()
 print("laser OK")
 
+# ZAP! the laser frazzles critters too
+game.go_room((1, 2), 60.0, 137.0)
+game.facing = 1
+game.sel = game.items.index("L")
+worms = len(game.enemies)
+assert worms, "the deeper-down room should have a worm!"
+game.use_item()
+assert len(game.enemies) < worms, "the laser should zap the worm!"
+print("laser zaps critters OK")
+
+# SQUASH! the mushroom-big bunny stomps critters flat
+game.go_room((2, 2), 100.0, 100.0)
+game.big_t = 300
+u()
+assert game.ph == 11, "the bunny should be HUGE"
+hog = game.enemies[0]
+game.x, game.y = hog[1] - 1.0, hog[2] - 11.0
+game.vy = 2.0
+game.inv_t = 0
+hearts = game.hearts
+u()
+assert not game.enemies, "the big bunny should have squashed the hedgehog!"
+assert game.hearts == hearts and game.vy < 0, "squashing should bounce, not hurt!"
+game.big_t = 0
+u()
+print("big bunny stomp OK")
+
 # grab the golden carrot (it's a present now, not the ending!)
 game.room = (1, 3)
 game.x, game.y = 23 * 8.0, 16 * 8.0

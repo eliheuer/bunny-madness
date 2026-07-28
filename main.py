@@ -10,6 +10,8 @@
 #     ARROW KEYS ... run and climb
 #     SPACE ........ jump
 #     X ............ use your item
+#     UP + X ....... aim it upwards (laser at the sky, ball high)
+#     DOWN + X ..... aim it downwards (DROP the ball on somebody!)
 #     Z ............ pick a different item
 #     M ............ look at your map
 #
@@ -57,6 +59,13 @@ MINIBOSSES = {
 }
 FLAME_ORDER = ["red", "yellow", "green", "blue", "pink"]
 FLAME_COLORS = {"red": 8, "yellow": 10, "green": 11, "blue": 12, "pink": 14}
+# ---- THE SECRET SECOND GAME! (only if you find EVERY carrot) ----
+PARTY_DANCE = 400     # how long everybody dances before the big secret
+HIDER_COLORS = [8, 9, 10, 11, 12, 2, 15, 3, 6, 13]   # hiding bunny colors
+MOON_ROCKS = 4        # moon rocks spinning around the MOON BUNNY (zap them!)
+MOON_HITS_UV = 3      # ball bonks while the MOON BUNNY is invisible
+MOON_HITS_TOP = 2     # ball bonks on the HEAD while it wears its helmet
+MOON_SPEED = 2.5      # how fast the MOON BUNNY charges at the very end
 # ============================================================
 
 TILE = 8
@@ -75,6 +84,26 @@ ITEM_HELLO = {
     "W": "THE BUBBLE WAND! PRESS X TO BLOW",
 }
 TOTAL_CARROTS = sum(row.count("C") for rows in ROOMS.values() for row in rows)
+
+# every 'b' in rooms.py is a spot where a bunny hides in the SECOND GAME
+HIDE_SPOTS = [(pos, tx, ty)
+              for pos in sorted(ROOMS)
+              for ty, row in enumerate(ROOMS[pos])
+              for tx, c in enumerate(row) if c == "b"]
+HIDE_INDEX = {key: i for i, key in enumerate(HIDE_SPOTS)}
+TOTAL_BUNNIES = len(HIDE_SPOTS)
+
+# Air with dirt on BOTH sides of it is a HOLE, not sky. Up on the grass we
+# paint holes BLACK so you can see they go somewhere (not just more ground!).
+HOLES = {}
+for _pos, _rows in ROOMS.items():
+    _dark = set()
+    for _ty, _row in enumerate(_rows):
+        _left, _right = _row.find("#"), _row.rfind("#")
+        for _tx, _c in enumerate(_row):
+            if _left < _tx < _right and _c not in "#t=lB":
+                _dark.add((_tx, _ty))
+    HOLES[_pos] = _dark
 
 
 # ============================================================
@@ -272,10 +301,20 @@ def make_pictures():
         "00ddddd0",
         "00d00d00",
     ]
+    moon_bunny = [                      # THE MOON BUNNY! (the last secret)
+        "07000070",
+        "0760076c",
+        "00777700",
+        "07c77c70",
+        "77777777",
+        "76777767",
+        "07777770",
+        "07700770",
+    ]
     for i, pic in enumerate(
         [bunny_stand, bunny_walk, bunny_jump, carrot, golden, uv_lamp, laser, remote,
          ball, hedgehog, worm, fat_bunny, evil_bunny, wand, tomato, thorn, bat, berry,
-         rat]
+         rat, moon_bunny]
     ):
         pyxel.images[0].set(i * 8, 0, pic)
 
@@ -285,6 +324,7 @@ SPR_STAND, SPR_WALK, SPR_JUMP = 0, 8, 16
 SPR_CARROT, SPR_GOLD = 24, 32
 SPR_HEDGE, SPR_WORM, SPR_FAT, SPR_EVIL = 72, 80, 88, 96
 SPR_TOMATO, SPR_THORN, SPR_BAT, SPR_BERRY, SPR_RAT = 112, 120, 128, 136, 144
+SPR_MOON = 152
 SPR_ICON = {"U": 40, "L": 48, "R": 56, "O": 64, "W": 104}
 
 
@@ -306,6 +346,7 @@ def make_sounds():
     s[12].set("e3b3", "t", "3", "s", 4)                           # bubble blow
     s[13].set("b3", "n", "3", "n", 3)                             # pop!
     s[14].set("c1e1c1", "n", "5", "s", 9)                         # evil bunny roar
+    s[15].set("g3c4e4g4", "s", "5", "n", 8)                       # FOUND YOU!
     # ----- THE CAVE SONG! -----
     # two parts that play together, over and over.
     # notes look like "c1" (low do) "e3" (high mi)... and "r" means rest (quiet).
@@ -334,6 +375,18 @@ def make_sounds():
     )
     s[18].set("rc4" * 32, "n", "2", "f", 4)  # tss tss tss tss
     pyxel.musics[1].set([16], [17], [18], [])
+    # ----- THE MOON BUNNY SONG! (spooky space boss music) -----
+    s[19].set(  # the big scary stomp
+        "c1 c1 g1 c1 c1 c1 g1 c1  a1 a1 e2 a1 a1 a1 e2 a1"
+        "f1 f1 c2 f1 f1 f1 c2 f1  g1 g1 d2 g1 b1 b1 d2 b1",
+        "t", "6", "n", 9,
+    )
+    s[20].set(  # the twinkly moon dust
+        "c3 r e3 r g3 r e3 r  a2 r c3 r e3 r c3 r"
+        "f2 r a2 r c3 r a2 r  g2 r b2 r d3 r f3 r",
+        "s", "3", "v", 9,
+    )
+    pyxel.musics[2].set([19], [20], [], [])
 
 
 # ============================================================
@@ -445,8 +498,28 @@ class Game:
         self.mini = None                 # the guardian in this room
         self.flame_drop = None           # a flame waiting to be picked up
         self.fire_pos = (44, 115)
+        # ---- the SECRET SECOND GAME ----
+        self.layer2 = False              # are we playing hide and seek now?
+        self.found = set()               # hiding bunnies we already found
+        self.moon_beaten = False         # did we beat the MOON BUNNY?
+        self.moon = None                 # the MOON BUNNY, if she is here
+        self.moon_stage = None           # how far we got if we fell down the hole
+        self.rocks = []                  # falling moon rocks!
+        self.room_hiders = []            # hiding spots in THIS room
+        self.fire_cool = 0               # so the party doesn't start twice
+        self.party_t = 0
+        self.party_bunnies = []
+        self.true_end = False
+        self.music = -1
         self.spawn_critters()
-        pyxel.playm(0, loop=True)   # start the cave song!
+        self.play_music(0)          # start the cave song!
+
+    def play_music(self, n):
+        """0 = cave song, 1 = party techno, 2 = MOON BUNNY boss song"""
+        if self.music != n:
+            self.music = n
+            pyxel.stop()
+            pyxel.playm(n, loop=True)
 
     # --------------------------------------------------------
     #   looking at tiles
@@ -557,6 +630,8 @@ class Game:
             self.inv_t -= 1
         if self.save_cool > 0:
             self.save_cool -= 1
+        if self.fire_cool > 0:
+            self.fire_cool -= 1
 
         # ---- running ----
         vx = 0.0
@@ -652,6 +727,8 @@ class Game:
 
         # ---- goodies ----
         self.pickup_check()
+        if self.layer2:
+            self.check_hiders()
         self.check_hints()
 
         # ---- the arcade machine ----
@@ -683,6 +760,8 @@ class Game:
         self.update_fat()
         self.update_boss()
         self.update_mini()
+        self.update_moon()
+        self.update_rocks()
         self.update_flames()
         self.update_bubbles()
         self.beams = [[a, b, c, d, t - 1] for a, b, c, d, t in self.beams if t > 0]
@@ -759,6 +838,32 @@ class Game:
                 self.flame_drop = [float(cfg["fx"]), float(cfg["fy"]), cfg["flame"]]
         if self.room == BOSS_ROOM and self.boss_beaten and "pink" not in self.flames:
             self.flame_drop = [150.0, 134.0, "pink"]
+        # ---- the secret second game: who is hiding in here? ----
+        self.rocks = []
+        self.moon = None
+        self.room_hiders = [k for k in HIDE_SPOTS if k[0] == self.room]
+        if self.layer2:
+            if any(k not in self.found for k in self.room_hiders):
+                self.say("SHHH... SOMEBODY IS HIDING IN HERE!")
+            if (self.room == (1, 0) and not self.moon_beaten
+                    and len(self.found) >= TOTAL_BUNNIES):
+                # THE MOON CRACKS OPEN!!!
+                self.moon = {"x": 188.0, "y": 6.0, "vx": -0.9, "vy": 0.0,
+                             "phase": 0, "hp": MOON_ROCKS, "hurt": 0, "t": 90,
+                             "spin": 0.0, "dead": 0, "clang": 0, "tip": 0,
+                             "shield": list(range(MOON_ROCKS))}
+                self.respawn = ((1, 0), 88.0, 112.0)
+                if self.moon_stage:
+                    # oops, we fell down the hole - carry on where we left off!
+                    ph, hp, shield = self.moon_stage
+                    self.moon.update({"phase": ph, "hp": hp,
+                                      "shield": list(shield),
+                                      "y": 88.0 if ph == 3 else 40.0})
+                    self.say("SHE IS STILL WAITING FOR YOU!")
+                else:
+                    self.say("LOOK AT THE MOON! IT IS CRACKING OPEN!!")
+                pyxel.play(2, 14)
+        self.play_music(2 if self.moon else 0)
 
     # --------------------------------------------------------
     #   picking things up
@@ -812,9 +917,33 @@ class Game:
                     pyxel.play(2, 2)
                     self.say("A STRAWBERRY! MORE HEART POWER!")
                     self.sparkle(tx * TILE + 4, ty * TILE + 4, 8)
-                elif c == "K" and "pink" in self.flames:
-                    self.start_party()
-                    return
+                elif c == "K" and "pink" in self.flames and self.fire_cool == 0:
+                    if not self.layer2:
+                        self.start_party()
+                        return
+                    if self.moon_beaten:   # come back and party any time!
+                        self.start_party(true_end=True)
+                        return
+
+    def check_hiders(self):
+        """the secret second game: did we bump into a hiding bunny?"""
+        for key in self.room_hiders:
+            if key in self.found:
+                continue
+            _, tx, ty = key
+            if (abs(self.x + 3 - tx * TILE - 4) < 10
+                    and abs(self.y + 4 - ty * TILE - 4) < 10):
+                self.found.add(key)
+                n = len(self.found)
+                pyxel.play(2, 15)
+                self.sparkle(tx * TILE + 4, ty * TILE + 4,
+                             HIDER_COLORS[HIDE_INDEX[key] % len(HIDER_COLORS)], 12)
+                if n >= TOTAL_BUNNIES:
+                    self.say("THAT IS EVERYBODY!! NOW GO BACK TO THE BIG TREE!")
+                else:
+                    self.say("FOUND ONE! IT HOPPED HOME! " + str(n)
+                             + " OF " + str(TOTAL_BUNNIES))
+                self.save_game()   # never lose a bunny you already found!
 
     def say(self, text):
         self.msg = text
@@ -892,9 +1021,13 @@ class Game:
                 self.say("KA-CHUNK!")
         elif item == "O":
             if self.ball is None:
-                up = 1.4 if btn_up() else 1.0
-                self.ball = [self.x + 2, self.y, self.facing * BALL_ZOOM / up,
-                             -BALL_POP * up, 0]
+                if btn_down():
+                    # DOWN + X = DROP the ball straight down on somebody!
+                    self.ball = [self.x + 2, self.y + 5, 0.0, 1.2, 0]
+                else:
+                    up = 1.4 if btn_up() else 1.0
+                    self.ball = [self.x + 2, self.y,
+                                 self.facing * BALL_ZOOM / up, -BALL_POP * up, 0]
                 pyxel.play(3, 4)
         elif item == "W":
             if len(self.bubbles) < 3:
@@ -918,6 +1051,9 @@ class Game:
             ty += dy
             if not (0 <= tx < RW and 0 <= ty < RH):
                 break
+            if self.zap_moon_rock(tx * TILE + 4, ty * TILE + 4):
+                break
+            self.zap_critter(tx * TILE + 4, ty * TILE + 4)
             c = self.tile(tx, ty)
             if c == "B":
                 self.smash_blocks(tx, ty)
@@ -926,6 +1062,15 @@ class Game:
                 self.sparkle(tx * TILE + 4, ty * TILE + 4, 10, 5)
                 break
         self.beams.append([x1, y1, tx * TILE + 4, ty * TILE + 4, 8])
+
+    def zap_critter(self, px, py):
+        """ZAP! the laser beam frazzles every critter it touches"""
+        for e in list(self.enemies):
+            if abs(px - e[1] - 4) < 8 and abs(py - e[2] - 4) < 8:
+                self.enemies.remove(e)
+                self.sparkle(e[1] + 4, e[2] + 4, 10, 8)
+                pyxel.play(3, 13)
+                self.say("ZAP!!")
 
     def smash_blocks(self, tx, ty):
         """break this cracked block AND all its cracked friends!"""
@@ -1015,10 +1160,12 @@ class Game:
             "doors": [list(k) for k in self.doors_open],
             "visited": [list(k) for k in self.visited],
             "mini_dead": [list(k) for k in self.mini_dead],
+            "found": [[list(k[0]), k[1], k[2]] for k in self.found],
             "items": self.items, "sel": self.sel, "carrots": self.carrots,
             "gold": self.gold, "flames": sorted(self.flames),
             "fat_fed": self.fat_fed, "boss_beaten": self.boss_beaten,
             "arcade_done": self.arcade_done,
+            "layer2": self.layer2, "moon_beaten": self.moon_beaten,
             "hearts": self.hearts, "max_hearts": self.max_hearts,
             "respawn": [list(r), x, y],
         }
@@ -1047,7 +1194,7 @@ class Game:
             self.visited = {tuple(k) for k in data["visited"]}
             self.mini_dead = {tuple(k) for k in data["mini_dead"]}
             self.items = data["items"]
-            self.sel = data["sel"] if self.items else 0
+            self.sel = min(data["sel"], len(self.items) - 1) if self.items else 0
             self.carrots = data["carrots"]
             self.gold = data["gold"]
             self.flames = set(data["flames"])
@@ -1056,6 +1203,10 @@ class Game:
             self.arcade_done = data["arcade_done"]
             self.hearts = data["hearts"]
             self.max_hearts = data["max_hearts"]
+            # (older saves were made before the secret second game existed)
+            self.found = {(tuple(k[0]), k[1], k[2]) for k in data.get("found", [])}
+            self.layer2 = data.get("layer2", False)
+            self.moon_beaten = data.get("moon_beaten", False)
             r, x, y = data["respawn"]
             self.respawn = (tuple(r), x, y)
             self.go_room(tuple(r), x, y)
@@ -1121,10 +1272,17 @@ class Game:
                 pyxel.play(3, 13)
                 self.ball[3] = -2.5
                 continue
-            # ouch!
+            # ouch! ...unless you are HUGE and land right on top of it
             if (e[1] < self.x + self.pw and e[1] + 8 > self.x
                     and e[2] < self.y + self.ph and e[2] + 8 > self.y):
-                self.bump_player(e[1] + 4)
+                if self.big_t > 0 and self.vy > 0 and self.y + self.ph < e[2] + 7:
+                    self.enemies.remove(e)
+                    self.sparkle(e[1] + 4, e[2] + 4, 11)
+                    pyxel.play(3, 13)
+                    self.vy = -JUMP_POWER * 0.7      # boing! bounce back up
+                    self.say("SQUASH!! BIG BUNNY STOMP!")
+                else:
+                    self.bump_player(e[1] + 4)
 
     def update_fat(self):
         if self.fat is None:
@@ -1287,6 +1445,234 @@ class Game:
               and m["y"] < self.y + self.ph and m["y"] + size > self.y):
             self.bump_player(m["x"] + size / 2)
 
+    # --------------------------------------------------------
+    #   THE MOON BUNNY!!  (the very last secret boss)
+    #
+    #   1. she hides behind spinning MOON ROCKS -> ZAP them (LASER GUN)
+    #   2. she turns INVISIBLE -> switch on the UV LIGHT, then BONK her
+    #   3. she puts on a HELMET -> bonk her on the HEAD from up above
+    #      (blow a bubble, ride it up, and drop the ball on her!)
+    # --------------------------------------------------------
+    def moon_rock_pos(self, i):
+        """where is moon rock number i right now?"""
+        m = self.moon
+        a = m["spin"] + i * math.tau / max(1, MOON_ROCKS)
+        return m["x"] + 16 + math.cos(a) * 26, m["y"] + 16 + math.sin(a) * 26
+
+    def zap_moon_rock(self, px, py):
+        """did the laser beam hit one of the spinning moon rocks?"""
+        m = self.moon
+        if m is None or m["phase"] != 1:
+            return False
+        for i in list(m["shield"]):
+            rx, ry = self.moon_rock_pos(i)
+            if (px - rx) ** 2 + (py - ry) ** 2 < 90:
+                m["shield"].remove(i)
+                self.sparkle(rx, ry, 13, 10)
+                pyxel.play(2, 6)
+                if m["shield"]:
+                    self.say("CRACK! " + str(len(m["shield"]))
+                             + " MOON ROCKS TO GO!")
+                else:
+                    m["phase"] = 2
+                    m["hp"] = MOON_HITS_UV
+                    m["hurt"] = 45
+                    m["t"] = 70
+                    pyxel.play(2, 14)
+                    self.say("POOF!! SHE VANISHED! TURN ON YOUR UV LIGHT!")
+                return True
+        return False
+
+    def moon_seen(self):
+        """when she is invisible, only the UV light can show her!"""
+        m = self.moon
+        return (m["phase"] != 2 or m["hurt"] > 0
+                or (self.uv_on and "U" in self.items))
+
+    def update_moon(self):
+        m = self.moon
+        if m is None:
+            return
+        t = pyxel.frame_count
+        if m["dead"] > 0:                 # awww, she is a nice bunny after all
+            m["dead"] -= 1
+            m["y"] = min(m["y"] + 0.6, 88.0)
+            if m["dead"] % 3 == 0:
+                self.parts.append([m["x"] + 16.0, m["y"] + 16.0,
+                                   math.sin(m["dead"]) * 2.2, -1.6, 26,
+                                   [7, 6, 12][m["dead"] % 3]])
+            if m["dead"] == 0:
+                self.moon = None
+                self.moon_stage = None
+                self.moon_beaten = True
+                self.start_party(true_end=True)
+            return
+        if m["hurt"] > 0:
+            m["hurt"] -= 1
+        if m["clang"] > 0:
+            m["clang"] -= 1
+        m["spin"] += 0.045
+        m["t"] -= 1
+        # a little tip if you get stuck on a phase for a while
+        m["tip"] += 1
+        if m["tip"] == 220 and m["phase"] == 1:
+            self.say("HOLD UP AND PRESS X - SHOOT YOUR LASER AT THE SKY!")
+        elif m["tip"] == 200 and m["phase"] == 3:
+            self.say("STAND ON THE TREE ROOTS AND WAIT FOR HER TO RUN UNDER!")
+        elif m["tip"] == 400 and m["phase"] == 3:
+            self.say("HOLD DOWN AND PRESS X TO DROP THE BALL ON HER HEAD!")
+        elif m["tip"] == 700 and m["phase"] == 3:
+            self.say("OR BLOW A BUBBLE AND RIDE IT UP OVER HER!")
+        # remember how far we got (in case we fall down the hole!)
+        if m["phase"] > 0:
+            self.moon_stage = (m["phase"], m["hp"], list(m["shield"]))
+        if m["phase"] == 0:               # she climbs out of the cracked moon
+            m["y"] += 0.5
+            if m["y"] >= 30:
+                m["phase"] = 1
+                m["t"] = 70
+                self.say("THE MOON BUNNY! ZAP HER MOON ROCKS WITH THE LASER!")
+            return
+        if m["phase"] in (1, 2):          # floating in the sky, tossing rocks
+            m["x"] += m["vx"]
+            if m["x"] < 8 or m["x"] > W - 40:
+                m["vx"] = -m["vx"]
+            # she always drifts back over your head, so you never have to
+            # chase her across the rabbit hole
+            chase = 0.03 if m["phase"] == 2 else 0.02
+            m["x"] += max(-0.9, min((self.x - m["x"] - 13) * chase, 0.9))
+            home = 32.0 if m["phase"] == 1 else 62.0
+            m["y"] += (home + math.sin(t / 24) * 9 - m["y"]) * 0.06
+            if m["t"] <= 0:
+                m["t"] = 75 if m["phase"] == 1 else 95
+                aim = (self.x - m["x"] - 13) * 0.02
+                self.rocks.append([m["x"] + 16.0, m["y"] + 26.0, 0.0,
+                                   max(-1.2, min(aim, 1.2))])
+                pyxel.play(3, 14)
+        else:                             # HELMET ON! she charges and charges
+            m["y"] = min(m["y"] + 2.0, 88.0)
+            if m["y"] >= 88.0 and m["t"] <= 0:
+                m["x"] += m["vx"]
+                if m["x"] < 6 or m["x"] > W - 38:
+                    m["vx"] = -m["vx"]
+                    m["t"] = 30            # a little puff... then ZOOM again
+                    pyxel.play(3, 5)
+                    self.sparkle(m["x"] + 16, 116, 13, 5)
+        self.bonk_moon()
+        if (m["x"] + 5 < self.x + self.pw and m["x"] + 27 > self.x
+                and m["y"] + 4 < self.y + self.ph and m["y"] + 30 > self.y):
+            self.bump_player(m["x"] + 16)
+
+    def bonk_moon(self):
+        """throw the bouncy ball at her - but only the RIGHT way works!"""
+        m = self.moon
+        b = self.ball
+        if b is None or m["hurt"] > 0 or m["phase"] == 0:
+            return
+        if not (m["x"] - 2 < b[0] < m["x"] + 34
+                and m["y"] - 2 < b[1] < m["y"] + 34):
+            return
+        clank = None
+        if m["phase"] == 1:
+            clank = "CLANG! THE MOON ROCKS ARE TOO HARD! USE YOUR LASER!"
+        elif m["phase"] == 3 and not (b[3] > 0 and b[1] < m["y"] + 18):
+            clank = "CLANG! GET ABOVE HER - THEN HOLD DOWN AND PRESS X!"
+        if clank:
+            b[2] = -b[2]
+            b[3] = -3.0
+            self.sparkle(b[0], b[1], 13, 5)
+            pyxel.play(3, 5)
+            if m["clang"] == 0:
+                m["clang"] = 90
+                self.say(clank)
+            return
+        m["hp"] -= 1
+        m["hurt"] = 45
+        b[2] = -b[2]
+        b[3] = -3.5
+        self.sparkle(m["x"] + 16, m["y"] + 16, 7, 12)
+        pyxel.play(2, 14)
+        if m["hp"] > 0:
+            if m["phase"] == 2:       # OOF! she reels back up into the sky
+                m["y"] = max(18.0, m["y"] - 22.0)
+                m["vx"] = -m["vx"]
+            self.say("BONK! " + str(m["hp"]) + " MORE!")
+        elif m["phase"] == 2:
+            m["phase"] = 3
+            m["hp"] = MOON_HITS_TOP
+            m["hurt"] = 50
+            m["t"] = 40
+            m["tip"] = 0
+            m["vx"] = MOON_SPEED if self.x < m["x"] else -MOON_SPEED
+            self.say("A HELMET! GET ABOVE HER - HOLD DOWN AND PRESS X!")
+        else:
+            m["dead"] = 110
+            m["vx"] = 0.0
+            pyxel.play(2, 7)
+            self.say("THE MOON BUNNY GIVES UP! SHE ONLY WANTED TO PLAY!")
+
+    def update_rocks(self):
+        """the moon rocks she throws come whistling down"""
+        keep = []
+        for r in self.rocks:
+            r[2] = min(r[2] + GRAVITY * 0.9, 5.0)
+            r[1] += r[2]
+            r[0] += r[3]
+            if r[1] >= 117:
+                self.sparkle(r[0], 117, 13, 7)
+                pyxel.play(3, 5)
+                continue
+            if abs(r[0] - self.x - 3) < 7 and abs(r[1] - self.y - 4) < 7:
+                self.bump_player(r[0])
+            keep.append(r)
+        self.rocks = keep
+
+    def draw_moon(self):
+        m = self.moon
+        if m is None:
+            return
+        t = pyxel.frame_count
+        # her shadow slides along the grass - handy when she is invisible!
+        if m["phase"] in (1, 2):
+            pyxel.elli(m["x"] + 6, 116, 22, 5, 0)
+        if self.moon_seen() and (m["hurt"] // 3) % 2 == 0:
+            pyxel.circb(m["x"] + 16, m["y"] + 16, 20 + (t // 6) % 3,
+                        12 if m["phase"] == 2 else 6)
+            pyxel.blt(m["x"] + 12, m["y"] + 12, 0, SPR_MOON, 0,
+                      8 if self.x > m["x"] else -8, 8, 0, scale=4)
+            if m["phase"] == 3:                    # the moon rock helmet!
+                pyxel.rect(m["x"] + 5, m["y"] + 3, 22, 6, 13)
+                pyxel.rectb(m["x"] + 5, m["y"] + 3, 22, 6, 6)
+                pyxel.pset(m["x"] + 9, m["y"] + 5, 7)
+                # standing up above her? here is your target - DROP IT HERE!
+                if self.y + self.ph <= m["y"] + 4:
+                    pyxel.circb(m["x"] + 16, m["y"] + 6, 9 + (t // 4) % 3, 10)
+        for i in m["shield"]:                      # the spinning moon rocks
+            rx, ry = self.moon_rock_pos(i)
+            pyxel.circ(rx, ry, 4, 13)
+            pyxel.circb(rx, ry, 4, 6)
+            pyxel.pset(rx - 1, ry - 1, 7)
+        for r in self.rocks:
+            pyxel.circ(r[0], r[1], 3, 13)
+            pyxel.pset(r[0] - 1, r[1] - 1, 6)
+        if m["dead"] == 0 and m["phase"] >= 2:     # how many bonks to go?
+            for i in range(m["hp"]):
+                pyxel.circ(202 + i * 10, 42, 3, 13)
+                pyxel.pset(201 + i * 10, 41, 7)
+
+    def draw_home_bunnies(self):
+        """every bunny you found is waiting for you by the big tree"""
+        t = pyxel.frame_count
+        spots = [12, 26, 58, 72, 86, 100, 140, 156, 172, 200, 216, 190]
+        for i in range(len(self.found)):
+            bx = spots[i % len(spots)] + (i // len(spots)) * 5
+            hop = abs(math.sin(t / 9 + i * 1.3)) * 5
+            pyxel.pal(14, HIDER_COLORS[i % len(HIDER_COLORS)])
+            pyxel.blt(bx, 112 - hop, 0,
+                      SPR_WALK if (t // 5 + i) % 2 else SPR_STAND, 0,
+                      8 if bx < 120 else -8, 8, 0)
+            pyxel.pal()
+
     def update_flames(self):
         f = self.flame_drop
         if f and abs(self.x + 3 - f[0]) < 9 and abs(self.y + 4 - f[1]) < 11:
@@ -1300,22 +1686,37 @@ class Game:
                 n = len(self.flames & {"red", "yellow", "green", "blue"})
                 self.say("THE " + f[2].upper() + " FLAME! " + str(n) + " OF 4!")
 
-    def start_party(self):
+    def start_party(self, true_end=False):
         self.state = "party"
-        self.save_game()
+        self.party_t = 0
+        self.true_end = true_end
         self.parts = []
+        self.rocks = []
+        self.moon = None
         for ty, row in enumerate(ROOMS[(1, 0)]):
             if "K" in row:
                 self.fire_pos = (row.index("K") * TILE + 4, ty * TILE + 3)
-        pyxel.stop()
-        pyxel.playm(1, loop=True)
+        # everybody came to dance! (x on the grass, and their color)
+        spots = [8, 24, 60, 76, 92, 110, 128, 146, 166, 186, 206]
+        cols = [8, 9, 10, 11, 12, 2, 15, 3, 6, 13, 7]
+        self.party_bunnies = [{"x": float(x), "y": 112.0, "col": c, "go": 0,
+                               "gone": False} for x, c in zip(spots, cols)]
+        # the campfire is home now - you never have to walk all the way
+        # back from the caves again, whatever happens
+        self.respawn = ((1, 0), 60.0, 112.0)
+        self.save_game()
+        self.play_music(1)
 
     def update_party(self):
-        if pyxel.btnp(pyxel.KEY_R):
+        self.party_t += 1
+        # at the ALL-CARROTS party there is NO restart button - this is the
+        # night the secret happens, and nobody should undo it by accident!
+        secret_night = self.carrots >= TOTAL_CARROTS and not self.true_end
+        if pyxel.btnp(pyxel.KEY_R) and not secret_night:
             self.reset()
             self.state = "title"
             return
-        if pyxel.frame_count % 14 == 0:
+        if pyxel.frame_count % (7 if self.true_end else 14) == 0:
             fx = random.uniform(20, 220)
             fy = random.uniform(12, 66)
             col = random.choice([8, 9, 10, 11, 12, 14, 7])
@@ -1324,6 +1725,51 @@ class Game:
                 self.parts.append([fx, fy, math.cos(a) * 1.8,
                                    math.sin(a) * 1.8, 22, col])
         self.update_parts()
+        if self.true_end:
+            if self.party_t > 150 and btnp_start():
+                self.leave_party()
+            return
+        if self.carrots < TOTAL_CARROTS:
+            # no secret this time... but you can go back and keep looking!
+            if self.party_t > 150 and btnp_start():
+                self.leave_party()
+            return
+        # ---- THE SECRET! one by one they all sneak off down the hole ----
+        if self.party_t == PARTY_DANCE:
+            for i, b in enumerate(self.party_bunnies):
+                b["go"] = PARTY_DANCE + 40 + i * 14
+        if self.party_t > PARTY_DANCE:
+            for b in self.party_bunnies:
+                if b["gone"] or self.party_t < b["go"]:
+                    continue
+                if abs(b["x"] - 117) > 2.5:
+                    b["x"] += 2.5 if b["x"] < 117 else -2.5
+                else:
+                    b["y"] += 2.5          # down the rabbit hole they go!
+                    if b["y"] > 156:
+                        b["gone"] = True
+            if all(b["gone"] for b in self.party_bunnies) and btnp_start():
+                self.start_layer2()
+
+    def leave_party(self):
+        """back to the world - the campfire keeps burning without you"""
+        self.state = "play"
+        self.fire_cool = 120
+        self.go_room((1, 0), 60.0, 112.0)
+        if not self.layer2:
+            self.say("KEEP LOOKING! EVERY CARROT HIDES A SECRET...")
+
+    def start_layer2(self):
+        """THE SECOND GAME! everybody hid and now you must find them"""
+        self.layer2 = True
+        self.found = set()
+        self.state = "play"
+        self.fire_cool = 120
+        self.hearts = self.max_hearts
+        self.respawn = ((1, 0), 88.0, 112.0)
+        self.go_room((1, 0), 88.0, 112.0)
+        self.say("HIDE AND SEEK! GO FIND ALL " + str(TOTAL_BUNNIES) + " BUNNIES!")
+        self.save_game()
 
     def update_bubbles(self):
         keep = []
@@ -1472,6 +1918,7 @@ class Game:
             bob = math.sin(t / 9) * 2
             self.draw_flame(f[0], f[1] + bob, FLAME_COLORS[f[2]], big=True)
             pyxel.circb(f[0], f[1] + bob - 2, 8 + (t // 5) % 3, FLAME_COLORS[f[2]])
+        self.draw_moon()
 
     # --------------------------------------------------------
     #   DRAW (the game paints the screen, 30 times a second)
@@ -1497,6 +1944,8 @@ class Game:
             self.draw_night_sky()
         self.draw_room()
         self.draw_fireflies()
+        if self.layer2 and self.room == (1, 0):
+            self.draw_home_bunnies()
         for x1, y1, x2, y2, t in self.beams:
             pyxel.line(x1, y1, x2, y2, 10 if t % 2 else 8)
             pyxel.circ(x2, y2, 2, 10)
@@ -1523,6 +1972,9 @@ class Game:
                 pyxel.pset(sx, sy, 7 if i % 3 else 6)
         pyxel.circ(204, 22, 9, 7)
         pyxel.circ(199, 19, 8, 1)
+        if self.moon is not None or self.moon_beaten:   # somebody came out!
+            pyxel.line(205, 14, 209, 22, 1)
+            pyxel.line(209, 22, 204, 30, 1)
 
     def near_bunny(self, tx, ty):
         dx = tx * TILE + 4 - (self.x + 3)
@@ -1532,6 +1984,10 @@ class Game:
     def draw_room(self):
         t = pyxel.frame_count
         uv = self.uv_on and "U" in self.items
+        # ---- up in the daylight rooms, holes are BLACK holes! ----
+        if self.room[1] == 0:
+            for hx, hy in HOLES[self.room]:
+                pyxel.rect(hx * TILE, hy * TILE, 8, 8, 0)
         for ty in range(RH):
             for tx in range(RW):
                 c = self.tile(tx, ty)
@@ -1662,9 +2118,36 @@ class Game:
                         pyxel.pset(px + 5 - (t // 7) % 3, py - 2, 8)
                     pyxel.pset(px + 2, py + 3, 8)
                     pyxel.pset(px + 5, py + 3, 10)
+                elif c == "b":
+                    # a bunny hiding in the SECOND GAME... can you spot it?
+                    key = (self.room, tx, ty)
+                    if self.layer2 and key not in self.found:
+                        peek = 1 if (t // 7 + tx) % 12 == 0 else 0
+                        pyxel.pal(14, HIDER_COLORS[HIDE_INDEX[key]
+                                                   % len(HIDER_COLORS)])
+                        pyxel.blt(px, py - peek, 0,
+                                  SPR_WALK if peek else SPR_STAND, 0, 8, 8, 0)
+                        pyxel.pal()
+                        if (t // 6 + tx * 3) % 24 == 0:
+                            pyxel.pset(px + 6, py - 2, 7)    # a tiny twinkle!
                 # doors that are open leave a little hinge behind
                 if self.raw(tx, ty) == "D" and c == ".":
                     pyxel.rect(px + 1, py, 6, 2, 4)
+        # ---- crumbly dug-out edges around the mouth of every hole ----
+        if self.room[1] == 0:
+            holes = HOLES[self.room]
+            for hx, hy in holes:
+                if (hx, hy - 1) in holes:
+                    continue                        # not the mouth
+                px, py = hx * TILE, hy * TILE
+                if (hx - 1, hy) not in holes:
+                    pyxel.line(px - 2, py, px - 1, py, 0)
+                    pyxel.pset(px - 1, py + 1, 0)
+                    pyxel.pset(px - 3, py - 1, 4)
+                if (hx + 1, hy) not in holes:
+                    pyxel.line(px + 8, py, px + 9, py, 0)
+                    pyxel.pset(px + 8, py + 1, 0)
+                    pyxel.pset(px + 10, py - 1, 4)
 
     def draw_fireflies(self):
         cx, cy = self.room
@@ -1699,9 +2182,16 @@ class Game:
             pyxel.blt(34, 1, 0, SPR_GOLD, 0, 8, 8, 0)
         for i in range(self.max_hearts):
             self.draw_heart(58 + i * 9, 3, i < self.hearts)
-        for i, name in enumerate(FLAME_ORDER):
-            if name in self.flames:
-                self.draw_flame(152 + i * 10, 8, FLAME_COLORS[name])
+        if self.layer2:      # hide and seek! how many did you find?
+            pyxel.pal(14, 12)
+            pyxel.blt(146, 1, 0, SPR_STAND, 0, 8, 8, 0)
+            pyxel.pal()
+            pyxel.text(156, 3, str(len(self.found)) + " OF "
+                       + str(TOTAL_BUNNIES), 7)
+        else:
+            for i, name in enumerate(FLAME_ORDER):
+                if name in self.flames:
+                    self.draw_flame(152 + i * 10, 8, FLAME_COLORS[name])
         # items down below
         for i, item in enumerate(self.items):
             bx = 3 + i * 14
@@ -1725,7 +2215,7 @@ class Game:
     # --------------------------------------------------------
     def draw_map(self):
         pyxel.cls(0)
-        pyxel.text(104, 8, "YOUR MAP", 7)
+        pyxel.text(104, 8, "HIDE AND SEEK!" if self.layer2 else "YOUR MAP", 7)
         cw, ch, hpad, vpad = 26, 18, 6, 4
         x0 = (W - (WORLD_W * cw + (WORLD_W - 1) * hpad)) // 2
         y0 = 20
@@ -1749,6 +2239,12 @@ class Game:
         pyxel.text(16, 148, "x " + str(self.carrots), 7)
         for i, item in enumerate(self.items):
             pyxel.blt(60 + i * 12, 146, 0, SPR_ICON[item], 0, 8, 8, 0)
+        if self.layer2:
+            pyxel.pal(14, 12)
+            pyxel.blt(122, 146, 0, SPR_STAND, 0, 8, 8, 0)
+            pyxel.pal()
+            pyxel.text(132, 148,
+                       str(len(self.found)) + "/" + str(TOTAL_BUNNIES), 7)
         pyxel.text(160, 148, "M = GO BACK", 5)
 
     # --------------------------------------------------------
@@ -1806,9 +2302,17 @@ class Game:
                 pyxel.text(58, by + 15, "x" + str(data["carrots"]), 7)
                 for h in range(data["max_hearts"]):
                     self.draw_heart(86 + h * 9, by + 16, h < data["hearts"])
-                for fi, name in enumerate(FLAME_ORDER):
-                    if name in data["flames"]:
-                        self.draw_flame(142 + fi * 10, by + 19, FLAME_COLORS[name])
+                if data.get("layer2"):     # playing the secret second game!
+                    pyxel.pal(14, 12)
+                    pyxel.blt(140, by + 13, 0, SPR_STAND, 0, 8, 8, 0)
+                    pyxel.pal()
+                    pyxel.text(150, by + 15, "x" + str(len(data["found"]))
+                               + "/" + str(TOTAL_BUNNIES), 7)
+                else:
+                    for fi, name in enumerate(FLAME_ORDER):
+                        if name in data["flames"]:
+                            self.draw_flame(142 + fi * 10, by + 19,
+                                            FLAME_COLORS[name])
             else:
                 pyxel.text(48, by + 15, "NEW GAME", 5)
             if sel and data and self.erase_t > 0:
@@ -1829,36 +2333,67 @@ class Game:
         pyxel.circb(fx, fy, 9 + (t // 4) % 4, 14)
         pyxel.circb(fx, fy, 14 + (t // 6) % 5, 2)
         # all the bunny friends came to dance!
-        spots = [8, 24, 60, 76, 92, 110, 128, 146, 166, 186, 206]
-        cols = [8, 9, 10, 11, 12, 2, 15, 3, 6, 13, 7]
-        for i, (bx, col) in enumerate(zip(spots, cols)):
-            hop = abs(math.sin(t / 8 + i * 1.3)) * (5 + (i % 3) * 4)
+        running = any(b["go"] for b in self.party_bunnies)
+        for i, b in enumerate(self.party_bunnies):
+            if b["gone"]:
+                continue
+            off = b["go"] and self.party_t >= b["go"]
+            hop = (abs(math.sin(t / 4 + i)) * 3 if off
+                   else abs(math.sin(t / 8 + i * 1.3)) * (5 + (i % 3) * 4))
             spr = SPR_WALK if (t // 5 + i) % 2 else SPR_STAND
-            pyxel.pal(14, col)
-            pyxel.blt(bx, 112 - hop, 0, spr, 0, 8 if bx < fx else -8, 8, 0)
+            face = (b["x"] < 117) if off else (b["x"] < fx)
+            pyxel.pal(14, b["col"])
+            pyxel.blt(b["x"], b["y"] - hop, 0, spr, 0, 8 if face else -8, 8, 0)
             pyxel.pal()
-            if col == 7:   # the white bunny brought a bow!
-                pyxel.pset(bx + 4, 110 - hop, 14)
-        # even the sneaky rat came to dance!
-        hop = abs(math.sin(t / 8 + 7.7)) * 6
-        pyxel.blt(222, 112 - hop, 0, SPR_RAT, 0, -8, 8, 0)
+            if b["col"] == 7:   # the white bunny brought a bow!
+                pyxel.pset(b["x"] + 4, b["y"] - 2 - hop, 14)
         # and YOU, the hero, dancing by your fire!
         hop = abs(math.sin(t / 8)) * 9
         pyxel.blt(fx + 10, 112 - hop, 0,
                   SPR_WALK if (t // 5) % 2 else SPR_STAND, 0, -8, 8, 0)
+        if self.true_end:   # THE MOON BUNNY CAME TO THE PARTY TOO!!
+            hop = abs(math.sin(t / 10)) * 6
+            pyxel.circb(152, 104 - hop, 20 + (t // 6) % 3, 6)
+            pyxel.blt(148, 100 - hop, 0, SPR_MOON, 0, -8, 8, 0, scale=4)
         # hugs and hearts!
-        pair = (t // 50) % (len(spots) - 1)
-        if (t // 50) % 2:
-            self.draw_heart(spots[pair] + 8, 96 - (t % 50) // 8, True)
+        alive = [b for b in self.party_bunnies if not b["gone"]]
+        if alive and (t // 50) % 2:
+            b = alive[(t // 50) % len(alive)]
+            self.draw_heart(b["x"] + 8, 96 - (t % 50) // 8, True)
         # fireworks!
         for x, y, _, _, tt, col in self.parts:
             pyxel.pset(x, y, col if tt % 3 else 7)
+        title = "THE END!!!" if self.true_end else "BUNNY PARTY!!!"
         for ox, oy, col in ((1, 1, 2), (0, 0, [8, 9, 10, 11, 12, 14][(t // 6) % 6])):
-            pyxel.text(92 + ox, 28 + oy, "BUNNY PARTY!!!", col)
-        pyxel.text(56, 150, "CARROTS: " + str(self.carrots) + " OF "
-                   + str(TOTAL_CARROTS) + "   R = PLAY AGAIN", 7)
-        if (t // 15) % 2:
-            pyxel.text(78, 140, "PRESS R TO PLAY AGAIN", 5)
+            pyxel.text(120 - len(title) * 2 + ox, 28 + oy, title, col)
+        self.draw_party_words(t, running)
+
+    def draw_party_words(self, t, running):
+        """what the party tells you to do next"""
+        score = "CARROTS: " + str(self.carrots) + " OF " + str(TOTAL_CARROTS)
+        if self.true_end:
+            score += "   BUNNIES: " + str(TOTAL_BUNNIES) + " OF " \
+                     + str(TOTAL_BUNNIES)
+            hint = "YOU FOUND EVERYTHING!  SPACE = KEEP PLAYING   R = AGAIN"
+        elif self.carrots < TOTAL_CARROTS:
+            hint = "SPACE = KEEP PLAYING   R = PLAY AGAIN"
+            for i, line in enumerate(("PSST... A CARROT IS STILL HIDING!",
+                                      "FIND EVERY ONE FOR A BIG SECRET...")):
+                pyxel.text(120 - len(line) * 2 + 1, 41 + i * 9, line, 0)
+                pyxel.text(120 - len(line) * 2, 40 + i * 9, line, 13)
+        elif not running:
+            hint = "EVERY SINGLE CARROT!! SOMETHING IS ABOUT TO HAPPEN..."
+        elif all(b["gone"] for b in self.party_bunnies):
+            hint = "PRESS SPACE TO FOLLOW THEM DOWN THE HOLE!"
+        else:
+            hint = ""
+            for ox, oy, col in ((1, 1, 0), (0, 0, 10)):
+                pyxel.text(52 + ox, 44 + oy,
+                           "HEY!! WHERE IS EVERYBODY GOING?!", col)
+        pyxel.text(120 - len(score) * 2, 150, score, 7)
+        if hint and (t // 15) % 2:
+            pyxel.text(120 - len(hint) * 2 + 1, 141, hint, 0)
+            pyxel.text(120 - len(hint) * 2, 140, hint, 10)
 
 
 Game()

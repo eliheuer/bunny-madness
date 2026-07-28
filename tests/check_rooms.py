@@ -2,7 +2,7 @@ import sys
 import os; sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from rooms import ROOMS, WORLD_W, WORLD_H
 
-LEGAL = set(".#=tlv,oC*ULROHBDGSmPWFAEwYKTQ")
+LEGAL = set(".#=tlv,oC*ULROHBDGSmPWFAEwYKTQb")
 ok = True
 
 for pos, rows in ROOMS.items():
@@ -41,7 +41,7 @@ counts = {}
 for pos, rows in ROOMS.items():
     for row in rows:
         for c in row:
-            if c in "C*ULROSPWFAEwYKTQ":
+            if c in "C*ULROSPWFAEwYKTQb":
                 counts[c] = counts.get(c, 0) + 1
 print("goodies:", counts)
 if counts.get("P", 0) != 1:
