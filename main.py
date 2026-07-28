@@ -2261,7 +2261,7 @@ class Game:
             pyxel.text(102 + ox, 40 + oy, "B U N N Y", col)
             pyxel.text(94 + ox, 52 + oy, "M A D N E S S", col)
         if (t // 15) % 2:
-            pyxel.text(78, 136, "PRESS SPACE TO HOP IN!", 7)
+            pyxel.text(78, 136, "PRESS SPACE TO PLAY!", 7)
         pyxel.text(84, 150, "BY HOP AND DAD", 5)
 
     def draw_flame(self, x, y, col, big=False):
@@ -2320,7 +2320,7 @@ class Game:
         if self.slot_previews[self.slot_sel]:
             pyxel.text(80, 138, "HOLD X TO ERASE THIS GAME", 5)
         if (pyxel.frame_count // 15) % 2:
-            pyxel.text(72, 148, "SPACE = HOP IN THIS ONE!", 7)
+            pyxel.text(72, 148, "SPACE = PLAY THIS ONE!", 7)
 
     def draw_party(self):
         pyxel.cls(0)
